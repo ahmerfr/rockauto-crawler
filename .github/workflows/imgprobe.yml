@@ -1,0 +1,72 @@
+# imgprobe.yml — can a GitHub runner fetch IMAGES even though catalog pages are blackholed?
+#
+# The crawl is stalled because RockAuto TCP-blackholes GitHub's Azure egress: 280 of 280
+# runners sampled tonight failed the catalog preflight with curl (28), and the artifact
+# yield has drifted DOWN from 11.3% to 4.9% over ten hours.
+#
+# But images are a different resource. Measured on fresh GCP IPs the same evening:
+#   catalog leaf pages -> IP blackholed after ~171 requests
+#   /info/*.jpg images -> 2,604 requests before the same treatment (15x)
+# Nobody has tested whether a runner that FAILS the catalog probe can still pull images.
+# If it can, the 5,609,431 outstanding images become free: ~80 concurrent runners at
+# 2,604 images per IP is the whole backlog, at zero cost, with no proxy and no credits.
+#
+# So each job reports BOTH verdicts side by side. A row of catalog=DEAD image=OK is the
+# result worth having; catalog=DEAD image=DEAD closes the idea for good. Either way this
+# is 20 jobs x ~12 requests, far too small to affect anyone's IP reputation.
+name: imgprobe
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Catalog vs image reachability
+        run: |
+          UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36'
+          EIP=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null || echo '?')
+
+          # 1. The exact catalog probe crawl.yml gates on, so the two verdicts are comparable.
+          PROBE='https://www.rockauto.com/en/catalog/ac,1947,two-litre,2.0l+122cid+l6,1486554,cooling+system,coolant+/+antifreeze,11393'
+          cat_live=0
+          curl -sS --compressed --max-time 10 -A "$UA" "$PROBE" \
+            | grep -q 'ranavnode\|navlabellink\|listing-\|nchildren' && cat_live=1
+
+          # 2. Ten real image URLs. A JPEG has no markers to grep, so success is judged on
+          #    HTTP 200 plus a plausible body size — a blackholed host returns neither.
+          IMGS="
+          https://www.rockauto.com/info/341/19310653_Alternate1__ra_m.jpg
+          https://www.rockauto.com/info/341/19362246_Alternate1__ra_m.jpg
+          https://www.rockauto.com/info/577/5811788-1__ra_m.jpg
+          https://www.rockauto.com/info/1172/PAH48TX__ra_m.jpg
+          https://www.rockauto.com/info/69/HY1224140__ra_m.jpg
+          https://www.rockauto.com/info/121/CR-800_1__ra_m.jpg
+          https://www.rockauto.com/info/466/3533S_ANG__ra_m.jpg
+          https://www.rockauto.com/info/1100/600-66001_v1_1__ra_m.jpg
+          https://www.rockauto.com/info/22/CU2140_FRO_P04__ra_m.jpg
+          https://www.rockauto.com/info/4/4_106039_1__ra_m.jpg
+          "
+          img_ok=0; img_fail=0; bytes=0
+          for U in $IMGS; do
+            [ -z "$U" ] && continue
+            R=$(curl -s -o /tmp/i.jpg --connect-timeout 8 --max-time 20 -A "$UA" "$U" -w '%{http_code} %{size_download}' 2>/dev/null)
+            C=${R% *}; B=${R#* }
+            if [ "$C" = "200" ] && [ "${B:-0}" -gt 500 ]; then
+              img_ok=$((img_ok+1)); bytes=$((bytes+B))
+            else
+              img_fail=$((img_fail+1))
+            fi
+          done
+
+          # 3. Control: prove general egress works, so image failure means RockAuto
+          #    specifically and not a broken runner.
+          CTL=$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' https://example.com)
+
+          echo "[imgprobe] egress=$EIP catalog_live=$cat_live image_ok=$img_ok image_fail=$img_fail bytes=$bytes control=$CTL"
