@@ -30,6 +30,11 @@ jobs:
     steps:
       - name: Catalog vs image reachability
         run: |
+          # GitHub runs steps under `bash -e`, so the FIRST failing curl aborts the step.
+          # The catalog probe is EXPECTED to fail here (that is the whole premise), and on
+          # the first attempt it exited 28 and killed the job before a single image was
+          # tried. Failure is the measurement, so it must never terminate the run.
+          set +e
           UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36'
           EIP=$(curl -s --max-time 5 https://api.ipify.org 2>/dev/null || echo '?')
 
@@ -70,3 +75,4 @@ jobs:
           CTL=$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' https://example.com)
 
           echo "[imgprobe] egress=$EIP catalog_live=$cat_live image_ok=$img_ok image_fail=$img_fail bytes=$bytes control=$CTL"
+          exit 0   # the verdict is the log line; a blocked runner is data, not a failure
